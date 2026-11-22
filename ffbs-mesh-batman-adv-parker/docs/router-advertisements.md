@@ -24,9 +24,9 @@ an error.
 
 Both modes rely on the next-node address lying inside `prefix6`, which the
 clients then resolve on their own segment. A site whose next-node address is
-outside of it, or which sets `next_node.ip4`, relies on the dnat rule of
-`ffbs-parker-nextnode`, which `ffbs-mesh-vpn-parker` pulls in: it makes the
-node answer these addresses although clients send them to their router.
+outside of it, or which sets `next_node.ip4`, adds `ffbs-parker-nextnode`
+to its packages: its dnat rule makes the node answer these addresses although
+clients send them to their router.
 
 `uradvd` marks every prefix it announces for SLAAC, so clients also take an
 address from `prefix6`. With a unique local prefix this is harmless: address
