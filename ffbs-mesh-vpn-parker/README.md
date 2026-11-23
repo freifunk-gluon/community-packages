@@ -45,8 +45,8 @@ mesh_vpn = {
 ```
 
 * `ntp_servers` (required, list of strings):
-  The node sends the first entry of this list to its clients in DHCP
-  option 42.
+  Without `parker.client_ntp_servers4`, the node sends the first entry of
+  this list to its clients in DHCP option 42, if it is an IPv4 address.
 * `parker.config_server` (required, string):
   This is the host name of the config service from which `nodeconfig`
   downloads the node configuration.
