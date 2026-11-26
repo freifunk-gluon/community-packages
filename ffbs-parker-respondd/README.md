@@ -59,8 +59,8 @@ contain the clients of other nodes that use this node as router, and
 they do not contain IPv6-only (CLAT) clients.
 
 A mesh-only node keeps the value of `gluon-mesh-batman-adv` or
-`gluon-mesh-batman-adv-common`. This module
-does not change `clients.wifi*` and `clients.owe*` (gluon-respondd).
+`gluon-mesh-batman-adv-common`. This module does not change `clients.wifi*`
+and `clients.owe*` (gluon-respondd).
 Meshviewer (yanic) shows `total - wifi` as other (LAN) clients.
 
 `tests/run.sh` tests the FDB filter on a Linux host.

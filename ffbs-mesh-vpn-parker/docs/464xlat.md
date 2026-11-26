@@ -21,10 +21,9 @@ The mode needs two things outside this package:
 
 * The package `ffmuc-ebpf-clat`, which provides `/etc/init.d/ebpf-clat`.
     This package does not depend on it.
-* A Gluon whose radvd arguments pass `/tmp/pref64` to uradvd, as the
-    Gluon change "gluon-mesh-batman-adv: announce the NAT64 prefix in
-    router advertisements" does. `/tmp/adv_mtu` needs the same kind of
-    change, see [mtu.md](mtu.md).
+* The package `ffbs-mesh-batman-adv-parker`, whose radvd arguments pass
+    `/tmp/pref64` and `/tmp/adv_mtu` to uradvd. A Gluon fork that carries
+    these arguments in its core package works as well.
 
 With `xlat_range6` in the config but without `ffmuc-ebpf-clat` in the
 firmware, the tunnels allow only IPv6 and the clients get option 108. The
