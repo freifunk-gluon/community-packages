@@ -12,12 +12,12 @@
 ## Trigger
 
 1. **Gluon upgrade/boot** runs `950-eol-ssid-nagger` without `EOL_SSID_NTP_SYNCED`.
-   Only the uci migrations are done, wifi is not touched (the clock is usually not yet valid).
+    Only the uci migrations are done, wifi is not touched (the clock is usually not yet valid).
 2. **ntpd events** (`step`, `stratum`, `periodic`) call `/etc/hotplug.d/ntp/50-eol-ssid`.
-   If `stratum < 16` (= clock is synchronized), it runs the nagger with `EOL_SSID_NTP_SYNCED=1`.
-   `periodic` fires regularly, so a date that is reached while the router is running is applied without reboot.
+    If `stratum < 16` (= clock is synchronized), it runs the nagger with `EOL_SSID_NTP_SYNCED=1`.
+    `periodic` fires regularly, so a date that is reached while the router is running is applied without reboot.
 
-   Even without NTP sync, you will receive a “periodic” hotplug event, with stratum=16, about every 11 minutes out of the box. (https://openwrt.org/docs/guide-user/base-system/hotplug)
+    Even without NTP sync, you will receive a “periodic” hotplug event, with stratum=16, about every 11 minutes out of the box. (https://openwrt.org/docs/guide-user/base-system/hotplug)
 
 No cron/`micrond` and no extra packages are required.
 
