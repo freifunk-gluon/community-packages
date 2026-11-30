@@ -1,0 +1,50 @@
+#!/usr/bin/lua
+
+local platform = require('gluon.platform')
+
+local function run(command)
+	local ok = os.execute(command)
+	return ok == 0 or ok == true
+end
+
+if platform.get_board_name() ~= 'aruba,ap-32x' then
+	os.exit(0)
+end
+
+if not run('command -v fw_printenv >/dev/null 2>&1') then
+	os.exit(0)
+end
+
+-- A broken /etc/fw_env.config makes every fw_printenv/fw_setenv fail. It is
+-- generated at boot by /etc/uci-defaults/30_uboot-envtools, which bails out
+-- as soon as /etc/config/ubootenv exists, so it never repairs itself.
+-- Regenerate both files from the pristine copy in /rom.
+if not run('fw_printenv >/dev/null 2>&1') then
+	run('rm -f /etc/config/ubootenv /etc/fw_env.config')
+	run('sh /rom/etc/uci-defaults/30_uboot-envtools >/dev/null 2>&1')
+	if not run('fw_printenv >/dev/null 2>&1') then
+		run('logger -t ap325-no-reset-wipe "cannot repair fw_env config"')
+		os.exit(0)
+	end
+	run('logger -t ap325-no-reset-wipe "regenerated broken fw_env config"')
+end
+
+local function env_value(name)
+	local pipe = io.popen('fw_printenv -n ' .. name .. ' 2>/dev/null')
+	if not pipe then
+		return nil
+	end
+	local value = pipe:read('*l')
+	pipe:close()
+	return value
+end
+
+if env_value('disable_reset_button') == 'yes' then
+	os.exit(0)
+end
+
+if run('fw_setenv disable_reset_button yes') then
+	run('logger -t ap325-no-reset-wipe "set disable_reset_button=yes"')
+else
+	run('logger -t ap325-no-reset-wipe "FAILED to set disable_reset_button"')
+end
