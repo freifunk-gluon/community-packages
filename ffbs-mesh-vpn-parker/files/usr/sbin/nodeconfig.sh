@@ -13,6 +13,8 @@ INITIAL_SLEEP=2
 # server that never answers would block this script forever.
 FETCH_TIMEOUT=20
 export LIBPACKETMARK_MARK=1
+# Files written here are private to root: the WireGuard private key first.
+umask 077
 
 tmpdir=/tmp/ff-Ohb0ba0u/
 mkdir -p "$tmpdir"
