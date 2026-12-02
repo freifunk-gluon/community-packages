@@ -1,0 +1,437 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Stage 2 of the EdgeRouter X migration: fetch the target image and hand over
+# to erx-migrate.sh.
+#
+# Derived from neanderfunk-erx-migrate (AGPL-3.0, https://github.com/Neanderfunk/packages),
+# translated and changed, see README.md for the differences.
+#
+# Stage 1 is the intermediate image itself, delivered by the regular
+# autoupdater. micron.d starts this script hourly at a random minute.
+#
+# Nothing is written to flash until the migration really starts, with one
+# exception: the small state file below, written once per attempt right before
+# the handover. Log and image live in /tmp and are removed on every failure.
+#
+# Two kinds of exit:
+#   defer ("later")  temporary (no uplink, manifest not signed enough, image
+#                    missing, low memory). Retried by the next hourly run.
+#   abort ("final")  hopeless until the next boot (precheck failed). No retry.
+# Everything is logged to /tmp/erx-migrate.log and to the system log
+# ("logread -e erx-migrate").
+
+set -u
+# Mirrors with IPv6 addresses contain square brackets.
+set -f
+
+CONF="erx-migrate.settings"
+MIGRATE="/lib/gluon/erx-migrate/erx-migrate.sh"
+STAGE2_SRC="/lib/gluon/erx-migrate/erx-migrate-stage2.sh"
+NEWER_THAN="/lib/gluon/erx-migrate/newer-than.awk"
+# Stage 2 runs from the RAM root, only /tmp is moved over.
+STAGE2="/tmp/erx-migrate-stage2.sh"
+
+# Survives reboots and sysupgrade (see /lib/upgrade/keep.d/ffmuc-erx-migrate).
+STATE="/etc/erx-migrate.state"
+MAX_ATTEMPTS_DEFAULT=3
+
+LOG="/tmp/erx-migrate.log"
+IMAGE="/tmp/erx-migrate-image.bin"
+AUTOUPDATER_LOCK="/var/lock/autoupdater.lock"
+GIVEN_UP="/tmp/erx-migrate.given-up"
+HANDOVER="/tmp/erx-migrate.handover"
+MANIFEST="/tmp/erx-migrate.manifest"
+UPPER="/tmp/erx-migrate.manifest.upper"
+LOWER="/tmp/erx-migrate.manifest.lower"
+USER_AGENT="ffmuc-erx-migrate"
+FETCH_IDLE_TIMEOUT=30
+FETCH_TOTAL_TIMEOUT=900
+
+# /tmp must hold the image, the extracted kernel (about 3.2 MB), the old
+# kernel backup (6 MB) and the config backup: size from the manifest + 20 MiB.
+EXTRA_TMP_KB=20480
+MANIFEST_MAX_BYTES=262144
+IMAGE_MAX_BYTES=16777216
+MAX_SIGNATURES=32
+MIN_MEM_KB=65536
+
+log() {
+	printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"
+	logger -t erx-migrate "$*" 2>/dev/null
+}
+
+cleanup() {
+	rm -f "$IMAGE" "$MANIFEST" "$UPPER" "$LOWER" "$STAGE2"
+}
+
+later() {
+	log "DEFER: $*"
+	cleanup
+	exit 0
+}
+
+final() {
+	log "ABORT: $*"
+	: > "$GIVEN_UP"
+	cleanup
+	exit 1
+}
+
+# state_get <key>: value from the state file, empty if unset.
+state_get() {
+	[ -r "$STATE" ] || return 0
+	sed -n "s/^$1=//p" "$STATE" | head -n 1
+}
+
+# state_set <attempts> <status>: rewritten as a whole, a few bytes.
+state_set() {
+	printf 'attempts=%s\nstatus=%s\nupdated=%s\nfrom=%s\nto=%s\npkg=%s\n' \
+		"$1" "$2" "$(date '+%Y-%m-%d %H:%M:%S')" \
+		"$(cat /lib/gluon/release 2>/dev/null)" "${TARGET_VERSION:-}" "$PKG_ID" > "$STATE.new" \
+		&& mv "$STATE.new" "$STATE"
+}
+
+# fetch <out> <url> <max bytes>: uclient-fetch with an idle timeout (-T) and,
+# independent of the busybox timeout applet (not built in OpenWrt 23.05), an
+# overall timeout and a size cap enforced by polling.
+fetch() {
+	local pid waited=0
+	uclient-fetch -q -T "$FETCH_IDLE_TIMEOUT" -U "$USER_AGENT" -O "$1" "$2" &
+	pid=$!
+	while kill -0 "$pid" 2>/dev/null; do
+		sleep 1
+		waited=$((waited + 1))
+		if [ "$waited" -ge "$FETCH_TOTAL_TIMEOUT" ]; then
+			log "download of $2 exceeded $FETCH_TOTAL_TIMEOUT s, stopped."
+			kill "$pid" 2>/dev/null
+			break
+		fi
+		if [ -f "$1" ] && [ "$(wc -c < "$1")" -gt "$3" ]; then
+			log "download of $2 exceeded $3 bytes, stopped."
+			kill "$pid" 2>/dev/null
+			break
+		fi
+	done
+	wait "$pid"
+}
+
+# Fetches the manifest from one source and checks it like the autoupdater
+# does: signatures with the keys and the threshold of the branch, and branch.
+check_manifest() {
+	local source="$1" sig key
+
+	rm -f "$MANIFEST"
+	if ! fetch "$MANIFEST" "$source/$NAME.manifest" "$MANIFEST_MAX_BYTES" 2>>"$LOG"; then
+		log "$source: no manifest."
+		return 1
+	fi
+
+	: > "$UPPER"
+	: > "$LOWER"
+	awk -v upper="$UPPER" -v lower="$LOWER" \
+		'BEGIN { t = 0 } /^---$/ { t = 1; next } { print > (t ? lower : upper) }' \
+		"$MANIFEST"
+
+	set --
+	# shellcheck disable=SC2013
+	for sig in $(grep -E '^[0-9a-f]{128}$' "$LOWER" | head -n "$MAX_SIGNATURES"); do
+		set -- "$@" -s "$sig"
+	done
+	for key in $KEYS; do
+		set -- "$@" -p "$key"
+	done
+	if ! ecdsaverify "$@" -n "$THRESHOLD" "$UPPER" 2>>"$LOG"; then
+		log "$source: fewer than $THRESHOLD valid signatures."
+		return 1
+	fi
+
+	if ! grep -qx "BRANCH=$NAME" "$UPPER"; then
+		log "$source: manifest is not for branch $NAME."
+		return 1
+	fi
+	# Mandatory fields, like for the autoupdater.
+	if ! grep -q '^DATE=' "$UPPER" || ! grep -q '^PRIORITY=' "$UPPER"; then
+		log "$source: manifest lacks DATE or PRIORITY."
+		return 1
+	fi
+}
+
+# Takes the one manifest line of the target model, checks it and downloads
+# the image. Only a complete and correct file is migrated: an interrupted
+# download has a different checksum.
+fetch_image() {
+	local source="$1" actual count need_kb free_kb
+
+	count="$(awk -F'[ ]' -v model="$MODEL" '$1 == model { n++ } END { print n + 0 }' "$UPPER")"
+	if [ "$count" != 1 ]; then
+		log "$source: $count manifest lines for $MODEL, need exactly one."
+		return 1
+	fi
+	# shellcheck disable=SC2046
+	set -- $(awk -F'[ ]' -v model="$MODEL" '$1 == model { print; exit }' "$UPPER")
+	if [ "$#" -ne 5 ]; then
+		log "$source: malformed manifest line for $MODEL."
+		return 1
+	fi
+	TARGET_VERSION="$2"
+	SHA="$3"
+	case "$4" in ''|*[!0-9]*) log "$source: size '$4' is not a number."; return 1 ;; esac
+	if ! { [ "$4" -gt 0 ] && [ "$4" -le "$IMAGE_MAX_BYTES" ]; }; then
+		log "$source: size $4 outside 1..$IMAGE_MAX_BYTES."
+		return 1
+	fi
+	case "$3" in
+		*[!0-9a-f]*) log "$source: checksum is not lowercase hex."; return 1 ;;
+	esac
+	[ "${#3}" = 64 ] || { log "$source: checksum has the wrong length."; return 1; }
+
+	case "$5" in
+		*"$MODEL"*) ;;
+		*) log "$source: file name $5 does not contain $MODEL."; return 1 ;;
+	esac
+	case "$5" in
+		*/*|*..*) log "$source: unsafe file name."; return 1 ;;
+	esac
+	# shellcheck disable=SC2254
+	case "$2" in
+		$VERSION_PATTERN) ;;
+		*) log "$source: version $2 does not match the allowed pattern $VERSION_PATTERN."; return 1 ;;
+	esac
+	if ! awk -v a="$2" -v b="$CURRENT_VERSION" -f "$NEWER_THAN"; then
+		log "$source: version $2 is not newer than the installed $CURRENT_VERSION."
+		return 1
+	fi
+
+	need_kb=$(( $4 / 1024 + EXTRA_TMP_KB ))
+	free_kb="$(df -k /tmp | awk 'NR==2 {print $4}')"
+	[ -n "$free_kb" ] || free_kb=0
+	if [ "$free_kb" -lt "$need_kb" ]; then
+		log "$source: only $free_kb kB free in /tmp, need $need_kb kB."
+		return 1
+	fi
+
+	log "Downloading $5, version $2."
+	rm -f "$IMAGE"
+	if ! fetch "$IMAGE" "$source/$5" "$4" 2>>"$LOG"; then
+		log "$source: download failed."
+		return 1
+	fi
+
+	actual="$(wc -c < "$IMAGE")"
+	if [ "$actual" != "$4" ]; then
+		log "$source: $actual bytes instead of $4."
+		return 1
+	fi
+	actual="$(sha256sum "$IMAGE" | cut -d' ' -f1)"
+	if [ "$actual" != "$SHA" ]; then
+		log "$source: checksum $actual instead of $SHA."
+		return 1
+	fi
+	log "Downloaded, size and checksum match."
+}
+
+# --- Start conditions, none of them writes to flash ------------------------
+
+# Not configured by the site: do nothing, silently.
+TARGETS="$(uci -q get "$CONF.target")"
+[ -n "$TARGETS" ] || exit 0
+# Local switch, kept in its own section that the upgrade script never rewrites:
+#   uci set erx-migrate.local=local; uci set erx-migrate.local.disabled=1; uci commit erx-migrate
+[ "$(uci -q get erx-migrate.local.disabled)" = 1 ] && exit 0
+# Nodes whose owner switched the autoupdater off are left alone.
+[ "$(uci -q get autoupdater.settings.enabled)" = 1 ] || exit 0
+
+BOARD="$(cat /tmp/sysinfo/board_name 2>/dev/null)"
+case "$BOARD" in
+	ubnt,edgerouter-x|ubnt,edgerouter-x-sfp) ;;
+	# Not an ER-X: not responsible, no log, no marker.
+	*) exit 0 ;;
+esac
+
+MODEL=""
+for entry in $TARGETS; do
+	[ "${entry%%=*}" = "$BOARD" ] && MODEL="${entry#*=}"
+done
+[ -n "$MODEL" ] || exit 0
+
+BRANCH="$(uci -q get autoupdater.settings.branch)"
+[ -n "$BRANCH" ] || exit 0
+# The site names the directories to read for each autoupdater branch. No
+# directory for the branch of this node: nothing to do.
+SOURCES="$(uci -q get "$CONF.src_$BRANCH")"
+[ -n "$SOURCES" ] || exit 0
+
+[ -e "$GIVEN_UP" ] && exit 0
+
+# Already migrated? Then there is only one partition "kernel", not kernel1 and
+# kernel2. The usual case in operation, so check early.
+if grep -q '"kernel"' /proc/mtd 2>/dev/null; then
+	exit 0
+fi
+grep -q '"kernel1"' /proc/mtd 2>/dev/null || {
+	log "Neither kernel nor kernel1 in /proc/mtd - unexpected layout."
+	: > "$GIVEN_UP"
+	exit 1
+}
+
+# Attempt limit that survives reboots: every attempt that reached the
+# handover is counted in $STATE, a failed stage 2 reboots the node into this
+# system again. The counter is reset when the package code changes (a fixed
+# version gets a fresh start); a damaged state file stops the migration.
+PKG_ID="$(cat /usr/sbin/erx-migrate-run "$MIGRATE" "$STAGE2_SRC" 2>/dev/null | md5sum | cut -d' ' -f1)"
+MAX_ATTEMPTS="$(uci -q get "$CONF.max_attempts")"
+case "$MAX_ATTEMPTS" in ''|*[!0-9]*) MAX_ATTEMPTS="$MAX_ATTEMPTS_DEFAULT" ;; esac
+ATTEMPTS=0
+if [ -e "$STATE" ]; then
+	if [ "$(state_get pkg)" != "$PKG_ID" ]; then
+		logger -t erx-migrate "Package code changed, attempt counter reset."
+	else
+		ATTEMPTS="$(state_get attempts)"
+		case "$ATTEMPTS" in
+			''|*[!0-9]*) logger -t erx-migrate "State file $STATE is damaged, not migrating."; exit 1 ;;
+		esac
+	fi
+fi
+if [ "$ATTEMPTS" -ge "$MAX_ATTEMPTS" ]; then
+	# Silent from now on; the state file says "gave-up" for the monitoring.
+	[ "$(state_get status)" = "gave-up" ] || {
+		state_set "$ATTEMPTS" gave-up
+		logger -t erx-migrate "Giving up after $ATTEMPTS attempts (see $STATE)."
+	}
+	exit 0
+fi
+
+# The migration is not urgent, the node runs normally for the first hour. If
+# stage 2 fails the node reboots, and this delay limits how often that happens.
+BAD_BLOCK_POLICY="$(uci -q get "$CONF.bad_block_policy")"
+[ -n "$BAD_BLOCK_POLICY" ] || BAD_BLOCK_POLICY=strict
+export BAD_BLOCK_POLICY
+
+MIN_UPTIME="$(uci -q get "$CONF.min_uptime")"
+case "$MIN_UPTIME" in ''|*[!0-9]*) MIN_UPTIME=3600 ;; esac
+if [ "$(cut -d. -f1 /proc/uptime)" -lt "$MIN_UPTIME" ]; then
+	[ -t 1 ] && echo "Not enough uptime yet: the migration starts after $MIN_UPTIME seconds."
+	exit 0
+fi
+
+# Never next to the autoupdater: it locks the same file and gives up if it is
+# taken. If it holds the lock now, this run is skipped and the next follows in
+# an hour. ERX_HAS_LOCK tells erx-migrate.sh that the lock is already held.
+if [ -z "${ERX_HAS_LOCK:-}" ]; then
+	export ERX_HAS_LOCK=1
+	SELF="$0"
+	case "$SELF" in /*) ;; *) SELF="$PWD/$SELF" ;; esac
+	exec flock -n "$AUTOUPDATER_LOCK" /bin/sh "$SELF"
+fi
+# The flock above also serialises runs; no second lock that could go stale.
+
+# The writer (stage 2) is a separate script that runs in the RAM root and can
+# be replaced by another one without touching this front-end.
+WRITER="$(uci -q get "$CONF.writer")"
+[ -n "$WRITER" ] && STAGE2_SRC="$WRITER"
+[ -x "$MIGRATE" ] || final "$MIGRATE is missing or not executable."
+[ -f "$STAGE2_SRC" ] || final "writer $STAGE2_SRC is missing."
+cp "$STAGE2_SRC" "$STAGE2" || final "could not copy $STAGE2_SRC to $STAGE2."
+
+# --- From here on we log ---------------------------------------------------
+
+: > "$LOG"
+CURRENT_VERSION="$(cat /lib/gluon/release 2>/dev/null)"
+log "Start. Board $BOARD, release $CURRENT_VERSION, target model $MODEL, attempts so far $ATTEMPTS of $MAX_ATTEMPTS."
+
+# Only the intermediate image family is supported: Gluon v2023.2.x, which is
+# OpenWrt 23.05. Anything else (older or newer base) refuses for good.
+case "$(sed -n "s/^DISTRIB_RELEASE='\(.*\)'$/\1/p" /etc/openwrt_release 2>/dev/null)" in
+	23.05*) ;;
+	*) final "not running the expected OpenWrt 23.05 base (Gluon v2023.2.x)." ;;
+esac
+[ -n "$CURRENT_VERSION" ] || final "installed release unknown (/lib/gluon/release)."
+
+# Precheck of the migration script before anything is downloaded. It writes
+# nothing and tells us whether layout, boot flag, bad blocks and tools are fine.
+if ! check_out="$(STAGE2="$STAGE2" sh "$MIGRATE" --check 2>&1)"; then
+	log "$check_out"
+	final "Precheck failed."
+fi
+log "Precheck passed."
+
+mem_kb="$(awk '/^MemAvailable:/ { print $2; f = 1 } END { if (!f) print 0 }' /proc/meminfo)"
+[ "$mem_kb" -gt 0 ] || mem_kb="$(awk '/^(MemFree|Cached):/ { s += $2 } END { print s + 0 }' /proc/meminfo)"
+[ "$mem_kb" -ge "$MIN_MEM_KB" ] || later "only $mem_kb kB memory available, need $MIN_MEM_KB kB."
+
+
+# --- Download --------------------------------------------------------------
+
+# Keys, threshold and manifest name come from the autoupdater configuration of
+# the node's branch, so the manifest has to pass the same check as for every
+# update. The threshold is NOT lowered. The directories to read come from the
+# site (erx_migrate.sources) and are requested directly: the regular firmware
+# server redirects only the real autoupdater, not this client.
+NAME="$(uci -q get "autoupdater.$BRANCH.name")"
+KEYS="$(uci -q get "autoupdater.$BRANCH.pubkey")"
+THRESHOLD="$(uci -q get "autoupdater.$BRANCH.good_signatures")"
+if [ -z "$NAME" ] || [ -z "$KEYS" ] || [ -z "$THRESHOLD" ]; then
+	later "autoupdater branch $BRANCH is incomplete."
+fi
+case "$THRESHOLD" in
+	''|*[!0-9]*) later "good_signatures of branch $BRANCH is not a number." ;;
+esac
+[ "$THRESHOLD" -ge 1 ] || later "good_signatures of branch $BRANCH is 0, refusing to flash unsigned data."
+VERSION_PATTERN="$(uci -q get "$CONF.version_pattern")"
+[ -n "$VERSION_PATTERN" ] || VERSION_PATTERN='*'
+
+# Start at a random source like the autoupdater does, then try the rest.
+n_sources=0
+for source in $SOURCES; do n_sources=$((n_sources + 1)); done
+start=$(( $(date +%s) % n_sources ))
+ordered=""
+i=0
+for source in $SOURCES; do
+	[ "$i" -ge "$start" ] && ordered="$ordered $source"
+	i=$((i + 1))
+done
+i=0
+for source in $SOURCES; do
+	[ "$i" -lt "$start" ] && ordered="$ordered $source"
+	i=$((i + 1))
+done
+
+SHA=""
+TARGET_VERSION=""
+fetched=0
+for source in $ordered; do
+	check_manifest "$source" || continue
+	fetch_image "$source" || continue
+	fetched=1
+	break
+done
+# No manifest line for the model is the normal "switched off" state (the site
+# only adds the target line when the migration is meant to run).
+[ "$fetched" = 1 ] || later "no source delivered a valid, newer manifest with an image for $MODEL."
+
+# --- Handover --------------------------------------------------------------
+#
+# From here on erx-migrate.sh starts writing. It backs up the configuration,
+# raises compat_version in it and hands over to stage 2 in the RAM root with
+# "ubus call system sysupgrade".
+#
+# The attempt is counted first: a failed stage 2 reboots into this system and
+# must not lead to an endless loop.
+#
+# erx-migrate.sh creates the handover file right before the handover. If it
+# exists when the call returns, the teardown of the system has ended this
+# script: stage 2 needs the image, so touch nothing. If the handover fails,
+# erx-migrate.sh removes the file itself.
+
+# A counter that cannot be persisted would allow endless reboot loops: no
+# attempt without a readable, correct counter.
+state_set "$((ATTEMPTS + 1))" started || final "cannot write $STATE, not migrating."
+[ "$(state_get attempts)" = "$((ATTEMPTS + 1))" ] || final "attempt counter in $STATE reads back wrong, not migrating."
+log "Handing over to erx-migrate.sh."
+rm -f "$HANDOVER"
+STAGE2="$STAGE2" SHA256="$SHA" UNATTENDED=1 sh "$MIGRATE" "$IMAGE" >>"$LOG" 2>&1
+rc=$?
+[ -e "$HANDOVER" ] && exit 0
+log "erx-migrate.sh returned $rc without flashing."
+final "Migration not carried out, details above."
