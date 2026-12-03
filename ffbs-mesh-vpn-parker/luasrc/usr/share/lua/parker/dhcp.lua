@@ -3,25 +3,16 @@
 -- All options share one uci list, so each writer replaces only its own
 -- entry.
 
+local validate = require 'parker.validate'
+
 local dhcp = {}
 
 -- The dnsmasq section serving our clients: the one gluon-client-bridge
 -- creates, which noderoute.lua switches on while the node routes.
 local CLIENT_SECTION = 'local_client'
 
-function dhcp.is_ipv4(addr)
-	local octets = { addr:match('^(%d+)%.(%d+)%.(%d+)%.(%d+)$') }
-	if #octets ~= 4 then
-		return false
-	end
-	-- dnsmasq parses with inet_pton, which rejects leading zeros.
-	for _, octet in ipairs(octets) do
-		if (#octet > 1 and octet:sub(1, 1) == '0') or tonumber(octet) > 255 then
-			return false
-		end
-	end
-	return true
-end
+-- The same check as for the answer of the config service.
+dhcp.is_ipv4 = validate.is_ipv4
 
 -- The addresses of a site key dnsmasq will accept, in the given order.
 -- dnsmasq refuses to start on an option it cannot parse, so handing it
