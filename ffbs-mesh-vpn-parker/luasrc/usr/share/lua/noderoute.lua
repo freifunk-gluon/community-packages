@@ -1,6 +1,7 @@
 local dhcp = require("parker.dhcp")
 local json = require("jsonc")
 local util = require("util")
+local q = util.shell_quote
 local uci = require("uci")
 
 local RT_PROTO = "23"
@@ -121,20 +122,24 @@ local function set_wg_route(iface, conc, mtu4)
 	-- Route our clients through a tunnel. mtu4 is set on the IPv4 route
 	-- rather than on the interface, because the interface carries IPv6 as
 	-- well and only IPv4 packets grow in the CLAT.
+	-- The record stays unquoted: recorded_mtu4() compares it with what ip
+	-- prints.
 	local route4 = "default via " .. conc["address4"] .. " dev " .. iface .. " proto " .. RT_PROTO
+	local cmd = "ip -4 r replace default via " .. q(conc["address4"]) .. " dev " .. q(iface) .. " proto " .. RT_PROTO
 	if mtu4 ~= nil then
 		route4 = route4 .. " mtu " .. mtu4
+		cmd = cmd .. " mtu " .. q(mtu4)
 	end
 	-- Remove the record before changing the route and write it only after
 	-- ip has succeeded, so that it never describes a route the kernel does
 	-- not have.
 	os.remove(ROUTE4_FILE)
-	local res = os.execute("ip -4 r replace " .. route4)
+	local res = os.execute(cmd)
 	if res == 0 then
 		util.write_file(ROUTE4_FILE, route4)
 	end
 	return res
-		+ os.execute("ip -6 r replace default via " .. conc["address6"] .. " dev " .. iface .. " proto " .. RT_PROTO)
+		+ os.execute("ip -6 r replace default via " .. q(conc["address6"]) .. " dev " .. q(iface) .. " proto " .. RT_PROTO)
 end
 
 local function find_concentrator(conf, iface)

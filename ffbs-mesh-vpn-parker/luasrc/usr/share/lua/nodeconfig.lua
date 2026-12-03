@@ -1,6 +1,7 @@
 local json = require("jsonc")
 local posix = require("posix")
 local util = require("util")
+local q = util.shell_quote
 local validate = require("parker.validate")
 local uci = require('simple-uci').cursor()
 
@@ -177,19 +178,19 @@ local function set_link_mtu(iface, mtu)
 		return
 	end
 	util.log("Updating MTU on wg-interface " .. iface .. " to " .. mtu)
-	os.execute("ip link set dev " .. iface .. " mtu " .. mtu)
+	os.execute("ip link set dev " .. q(iface) .. " mtu " .. q(mtu))
 end
 
 local function conf_wg_iface(iface, privkey, peers, keepalive, allowed_ips)
 	-- Configure Wireguard parameters on an existing wg-interface
 	-- Every peer needs a resolved_endpoint, see resolve_endpoint().
-	local cmd = "wg set " .. iface .. " fwmark 1 "
+	local cmd = "wg set " .. q(iface) .. " fwmark 1 "
 	if privkey ~= nil then
-		cmd = cmd .. " private-key " .. privkey
+		cmd = cmd .. " private-key " .. q(privkey)
 	end
 	for _, peer in pairs(peers) do
-		cmd = cmd .. " peer " .. peer.pubkey .. " endpoint " .. peer.resolved_endpoint
-		cmd = cmd .. " persistent-keepalive " .. keepalive .. " allowed-ips " .. table.concat(allowed_ips, ",")
+		cmd = cmd .. " peer " .. q(peer.pubkey) .. " endpoint " .. q(peer.resolved_endpoint)
+		cmd = cmd .. " persistent-keepalive " .. q(keepalive) .. " allowed-ips " .. q(table.concat(allowed_ips, ","))
 	end
 	os.execute(cmd)
 end
@@ -210,7 +211,7 @@ local function conf_tc_iface(iface)
 
 	if enabled == "1" then
 		util.log("Enabling traffic shaping for " .. iface .. " with ingress " .. ingress .. " and egress " .. egress)
-		os.execute("simple-tc " .. iface .. " " .. ingress .. " " .. egress)
+		os.execute("simple-tc " .. q(iface) .. " " .. q(ingress) .. " " .. q(egress))
 	else
 		-- Since the system boots without traffic limits in place there is no
 		-- need for us to reset these values, if limit is not enabled.
@@ -236,11 +237,11 @@ local function set_peer_addr(iface, family, addr, peer, prefixlen)
 	-- * peer: The peer address.
 	-- * prefixlen: The prefix length of the address.
 
-	local spec = addr .. "/" .. prefixlen .. " peer " .. peer .. " dev " .. iface
+	local spec = q(addr .. "/" .. prefixlen) .. " peer " .. q(peer) .. " dev " .. q(iface)
 	if os.execute("ip " .. family .. " addr add " .. spec .. " 2>/dev/null") == 0 then
 		-- The address was missing: drop any old one.
 		util.log("Updating " .. (family == "-4" and "IPv4" or "IPv6") .. " addr on wg-iface " .. iface)
-		os.execute("ip " .. family .. " addr flush dev " .. iface .. " scope global")
+		os.execute("ip " .. family .. " addr flush dev " .. q(iface) .. " scope global")
 		os.execute("ip " .. family .. " addr add " .. spec)
 		return true
 	elseif family == "-6" then
@@ -275,11 +276,11 @@ local function apply_wg(conf)
 			if current[iface] == nil then
 				local mtu = tunnel_mtu(conf, conc.resolved_endpoint)
 				util.log("Creating wg-interface " .. iface .. " with mtu " .. mtu)
-				os.execute("ip link add " .. iface .. " type wireguard")
-				os.execute("ip link set dev " .. iface .. " mtu " .. mtu)
+				os.execute("ip link add " .. q(iface) .. " type wireguard")
+				os.execute("ip link set dev " .. q(iface) .. " mtu " .. q(mtu))
 				conf_wg_iface(iface, PRIVKEY, { conc }, conf.wg_keepalive, allowed_ips)
 				util.log("Setting wg-interface " .. iface .. " up")
-				os.execute("ip link set up " .. iface)
+				os.execute("ip link set up " .. q(iface))
 				conf_tc_iface(iface)
 				changed = true
 			elseif conc.resolved_endpoint ~= nil then
@@ -297,7 +298,7 @@ local function apply_wg(conf)
 			-- This can happen if the config service has decided that we should
 			-- connect to other concentrators from now on.
 			util.log("Removing wg-interface " .. iface)
-			os.execute("ip link del " .. iface)
+			os.execute("ip link del " .. q(iface))
 			changed = true
 		else
 			-- Update configuration on existing interfaces to what the config
@@ -325,7 +326,7 @@ local function apply_wg(conf)
 						util.log(
 							"wg-iface " .. iface .. ": Replacing peer " .. cur_conf.pubkey .. " with " .. target.pubkey
 						)
-						os.execute("wg set " .. iface .. " peer " .. cur_conf.pubkey .. " remove")
+						os.execute("wg set " .. q(iface) .. " peer " .. q(cur_conf.pubkey) .. " remove")
 						do_it = true
 					else
 						if cur_conf.endpoint ~= target.resolved_endpoint then
@@ -443,10 +444,10 @@ local function apply_time(conf)
 	-- (A somewhat correct system time is needed for Wireguard
 	-- to work. But we do not want to get in the way if the system
 	-- already has a time source.)
-	local t = conf.time
+	local t = math.floor(conf.time)
 	if math.abs(os.time() - t) > 60 then
 		util.log("System time set to " .. t)
-		os.execute("date -s @" .. t)
+		os.execute("date -s " .. q("@" .. t))
 	end
 	return true
 end
@@ -464,6 +465,13 @@ if conf.nonce ~= nonce then
 	os.exit(1)
 end
 
+-- Same as a failed signature: nothing is applied, the old config stays.
+local valid, why = validate.config(conf)
+if not valid then
+	util.log("answer rejected: " .. why)
+	os.exit(1)
+end
+
 if conf.id ~= nil then
 	-- we got data, let's do stuff
 	apply_time(conf)
@@ -475,8 +483,8 @@ if conf.id ~= nil then
 	-- when the content changed.
 	local noderoute_json = tmpdir .. "/noderoute.json"
 	if not same_config(noderoute_json, config_file) then
-		os.execute("cp " .. config_file .. " " .. config_file .. ".copy")
-		os.execute("mv " .. config_file .. ".copy " .. noderoute_json)
+		os.execute("cp " .. q(config_file) .. " " .. q(config_file .. ".copy"))
+		os.execute("mv " .. q(config_file .. ".copy") .. " " .. q(noderoute_json))
 	end
 	if not res_wg then
 		os.exit(1)
