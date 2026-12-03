@@ -1,0 +1,52 @@
+#!/usr/bin/lua
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+local site = require 'gluon.site'
+local uci = require('simple-uci').cursor()
+
+-- Only these boards are supported by the flash logic.
+local boards = {
+	['ubnt,edgerouter-x'] = true,
+	['ubnt,edgerouter-x-sfp'] = true,
+}
+
+local targets = {}
+for board, model in pairs(site.erx_migrate.targets({})) do
+	if boards[board] then
+		table.insert(targets, board .. '=' .. model)
+	end
+end
+table.sort(targets)
+
+os.remove('/usr/lib/micron.d/erx-migrate')
+
+-- Only the generated section is rebuilt; the local stop switch lives in the
+-- section 'local' and survives (see files/etc/config/erx-migrate).
+uci:delete('erx-migrate', 'settings')
+
+if #targets > 0 then
+	local settings = {
+		target = targets,
+		min_uptime = site.erx_migrate.min_uptime(3600),
+		max_attempts = site.erx_migrate.max_attempts(3),
+		version_pattern = site.erx_migrate.version_pattern('*'),
+		bad_block_policy = site.erx_migrate.bad_block_policy('strict'),
+	}
+	for branch, urls in pairs(site.erx_migrate.sources({})) do
+		settings['src_' .. branch] = urls
+	end
+
+	uci:section('erx-migrate', 'erx-migrate', 'settings', settings)
+
+	-- Random minute, so that not the whole fleet contacts the firmware server at once.
+	local urandom = io.open('/dev/urandom', 'r')
+	local seed1, seed2 = urandom:read(2):byte(1, 2)
+	urandom:close()
+	math.randomseed(seed1 * 0x100 + seed2)
+
+	local cron = io.open('/usr/lib/micron.d/erx-migrate', 'w')
+	cron:write(string.format('%i * * * * /usr/sbin/erx-migrate-run\n', math.random(0, 59)))
+	cron:close()
+end
+
+uci:save('erx-migrate')
