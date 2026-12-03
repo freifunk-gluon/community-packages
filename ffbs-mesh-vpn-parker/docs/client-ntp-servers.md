@@ -16,5 +16,6 @@ cannot be used here. This is different from `ntp_servers`, which
 configures the clock of the node itself.
 
 When the key is unset or empty, the first entry of `ntp_servers` is passed
-on to clients as it is. This entry then has to be an IPv4 address, because
-dnsmasq does not start with a hostname or an IPv6 address in option 42.
+on to clients if it is an IPv4 address. A hostname or an IPv6 address is
+not passed on, because dnsmasq does not start with one in option 42; the
+node then sends no option 42.
