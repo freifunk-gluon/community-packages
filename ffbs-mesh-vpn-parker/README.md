@@ -68,3 +68,12 @@ mesh_vpn = {
   [docs/mtu.md](docs/mtu.md).
   Gluon selects parker as the mesh VPN provider if the `mesh_vpn.parker`
   table exists.
+
+Gluon
+-----
+
+The package is used together with the mesh package
+[`ffbs-mesh-batman-adv-parker`](../ffbs-mesh-batman-adv-parker/README.md),
+which provides the router advertisements of a parker node and documents
+`prefix6` and the `radvd` options for your `site.conf`. See
+[docs/client-dhcp.md](docs/client-dhcp.md) for the DHCP setup.

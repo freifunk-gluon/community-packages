@@ -58,16 +58,17 @@ The count does not use ARP, the neighbour table or the DHCP leases: these
 contain the clients of other nodes that use this node as router, and
 they do not contain IPv6-only (CLAT) clients.
 
-A mesh-only node keeps the value of gluon-mesh-batman-adv. This module
-does not change `clients.wifi*` and `clients.owe*` (gluon-respondd).
+A mesh-only node keeps the value of `gluon-mesh-batman-adv` or
+`gluon-mesh-batman-adv-common`. This module does not change `clients.wifi*`
+and `clients.owe*` (gluon-respondd).
 Meshviewer (yanic) shows `total - wifi` as other (LAN) clients.
 
 `tests/run.sh` tests the FDB filter on a Linux host.
 
 respondd merges its modules in the order of the file names. For the same
 key, the last module wins. Thus this package installs its module as
-`zz-ffbs-parker-respondd.so`, after `gluon-mesh-batman-adv.so` and
-`gluon-radv-filterd.so`.
+`zz-ffbs-parker-respondd.so`, after `gluon-mesh-batman-adv.so` (or
+`gluon-mesh-batman-adv-common.so`) and `gluon-radv-filterd.so`.
 
 For a node that does not have a WireGuard connection (and is thus using another node
 as gateway) this may look like this:
