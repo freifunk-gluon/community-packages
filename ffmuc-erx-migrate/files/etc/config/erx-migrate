@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Section 'settings' is generated from site.conf (erx_migrate) on every
+# upgrade. A local stop switch survives upgrades in its own section:
+#   uci set erx-migrate.local=local
+#   uci set erx-migrate.local.disabled=1
+#   uci commit erx-migrate
+# Fleet-wide, the switch is the target line in the signed manifest.
