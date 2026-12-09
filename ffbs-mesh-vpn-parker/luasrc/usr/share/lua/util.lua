@@ -169,11 +169,15 @@ function util.shuffle(tbl)
 	return tbl
 end
 
+function util.shell_quote(s)
+	-- One word for the shell, whatever the value holds.
+	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
 util.loggername = "lua"
 function util.log(s)
 	-- Quote the message: a "(" or ";" in it must not reach the shell.
-	local quoted = "'" .. tostring(s):gsub("'", "'\\''") .. "'"
-	os.execute("logger -s -t" .. util.loggername .. " " .. quoted)
+	os.execute("logger -s -t" .. util.loggername .. " " .. util.shell_quote(s))
 end
 
 return util
