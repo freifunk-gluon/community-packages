@@ -43,6 +43,8 @@ define Package/ffmuc-ebpf-clat/install
 	$(Gluon/Build/Install)
 	$(INSTALL_DIR) $(1)/usr/sbin/
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/src/ebpf-clat $(1)/usr/sbin/ebpf-clat
+	$(INSTALL_DIR) $(1)/usr/lib/respondd/
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/src/respondd.so $(1)/usr/lib/respondd/$(PKG_NAME).so
 endef
 
 $(eval $(call BuildPackageGluon,ffmuc-ebpf-clat))
