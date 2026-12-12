@@ -31,7 +31,7 @@ MAKE_FLAGS+= \
 define Package/ffmuc-ebpf-clat
   TITLE:=eBPF-based CLAT binary (NAT46)
   DEPENDS:=$(BPF_DEPENDS) +libbpf +kmod-sched-core +respondd +libjson-c +wireguard-tools
-  EXTRA_DEPENDS:=kmod-sched-bpf (>=6.12)
+  EXTRA_DEPENDS:=kernel (>=6.6)
 endef
 
 define Package/ffmuc-ebpf-clat/description
