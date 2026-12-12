@@ -44,6 +44,14 @@ start_service() {
 	ifaces=$(wg show all public-key | cut -f1)
 
 	for iface in $ifaces; do
+		case "$iface" in
+			wg_c*)
+				case "${iface#wg_c}" in
+					''|*[!0-9]*) continue ;;
+				esac
+				;;
+			*) continue ;;
+		esac
 		start_instance "$iface"
 	done
 }
