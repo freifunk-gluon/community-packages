@@ -2,6 +2,9 @@
 
 local uci = require('simple-uci').cursor()
 local wireless = require 'gluon.wireless'
+local bit = require 'bit'
+local fcntl = require 'posix.fcntl'
+local unistd = require 'posix.unistd'
 
 -- Safety check functions
 local function log_debug(...)
@@ -17,6 +20,26 @@ end
 local function safety_exit(message)
 	log_debug(message .. ", exiting with error code 2")
 	os.exit(2)
+end
+
+-- prevent overlapping runs
+local lockfilename = '/var/lock/ssid-changer.lock'
+
+local lockfd, err = fcntl.open(lockfilename, bit.bor(fcntl.O_WRONLY, fcntl.O_CREAT), 384) -- mode 0600
+if not lockfd then
+	log(err)
+	os.exit(1)
+end
+
+local ok, _ = fcntl.fcntl(lockfd, fcntl.F_SETLK, {
+	l_start = 0,
+	l_len = 0,
+	l_type = fcntl.F_WRLCK,
+	l_whence = unistd.SEEK_SET,
+})
+if not ok then
+	log('another instance is still running, exiting')
+	os.exit(1)
 end
 
 -- Check if the script is enabled
@@ -133,10 +156,8 @@ if has_default_gw4() then
 	local tq_limit_enabled = tonumber(uci:get('ssid-changer', 'settings', 'tq_limit_enabled') or 0)
 
 	if tq_limit_enabled == 1 then
-		local gateway_tq = get_gateway_tq()
-		if not gateway_tq then
-			safety_exit('tq_limit can not be calculated without gateway')
-		end
+		-- treat a missing batman gateway as offline
+		local gateway_tq = get_gateway_tq() or 0
 
 		local tq_limit_max = tonumber(uci:get('ssid-changer', 'settings', 'tq_limit_max')) or 45
 		local tq_limit_min = tonumber(uci:get('ssid-changer', 'settings', 'tq_limit_min')) or 35

@@ -12,7 +12,7 @@ include $(TOPDIR)/../package/gluon.mk
 
 define Package/$(PKG_NAME)
   TITLE:=changes the SSID to an Offline-SSID so clients don't connect to an offline WiFi
-  DEPENDS:=+gluon-web-admin +gluon-state-check +micrond
+  DEPENDS:=+gluon-web-admin +gluon-state-check +luabitop +luaposix +micrond
 endef
 
 define Package/$(PKG_NAME)/description
