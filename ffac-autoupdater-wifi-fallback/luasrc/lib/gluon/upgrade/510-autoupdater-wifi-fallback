@@ -32,10 +32,13 @@ uci:section('network', 'interface', 'fallback6',{
 uci:save('autoupdater-wifi-fallback')
 uci:save('network')
 
+local minute = 0
 local file = io.open('/usr/lib/micron.d/autoupdater', 'r')
-local content = file:read "*a"
-local minute = tonumber(content:match('^([0-9][0-9]?)%s'))
-file:close()
+if file then
+	local content = file:read "*a"
+	file:close()
+	minute = tonumber(content:match('^([0-9][0-9]?)%s')) or 0
+end
 minute = (minute + 10) % 60
 
 local f = io.open('/usr/lib/micron.d/autoupdater-wifi-fallback', 'w')
