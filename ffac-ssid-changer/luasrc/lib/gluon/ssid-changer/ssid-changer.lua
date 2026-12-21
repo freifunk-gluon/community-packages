@@ -156,10 +156,8 @@ if has_default_gw4() then
 	local tq_limit_enabled = tonumber(uci:get('ssid-changer', 'settings', 'tq_limit_enabled') or 0)
 
 	if tq_limit_enabled == 1 then
-		local gateway_tq = get_gateway_tq()
-		if not gateway_tq then
-			safety_exit('tq_limit can not be calculated without gateway')
-		end
+		-- treat a missing batman gateway as offline
+		local gateway_tq = get_gateway_tq() or 0
 
 		local tq_limit_max = tonumber(uci:get('ssid-changer', 'settings', 'tq_limit_max')) or 45
 		local tq_limit_min = tonumber(uci:get('ssid-changer', 'settings', 'tq_limit_min')) or 35
