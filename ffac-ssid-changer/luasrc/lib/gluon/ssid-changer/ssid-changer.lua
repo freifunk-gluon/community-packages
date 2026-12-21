@@ -2,6 +2,9 @@
 
 local uci = require('simple-uci').cursor()
 local wireless = require 'gluon.wireless'
+local bit = require 'bit'
+local fcntl = require 'posix.fcntl'
+local unistd = require 'posix.unistd'
 
 -- Safety check functions
 local function log_debug(...)
@@ -17,6 +20,26 @@ end
 local function safety_exit(message)
 	log_debug(message .. ", exiting with error code 2")
 	os.exit(2)
+end
+
+-- prevent overlapping runs
+local lockfilename = '/var/lock/ssid-changer.lock'
+
+local lockfd, err = fcntl.open(lockfilename, bit.bor(fcntl.O_WRONLY, fcntl.O_CREAT), 384) -- mode 0600
+if not lockfd then
+	log(err)
+	os.exit(1)
+end
+
+local ok, _ = fcntl.fcntl(lockfd, fcntl.F_SETLK, {
+	l_start = 0,
+	l_len = 0,
+	l_type = fcntl.F_WRLCK,
+	l_whence = unistd.SEEK_SET,
+})
+if not ok then
+	log('another instance is still running, exiting')
+	os.exit(1)
 end
 
 -- Check if the script is enabled
