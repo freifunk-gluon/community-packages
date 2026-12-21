@@ -8,6 +8,6 @@ The init script starts one instance per WireGuard tunnel of
 well-known remote prefix `64:ff9b::`. The translator, its statistics and its
 limitations are documented upstream.
 
-The build needs clang 20 or later with the BPF target and bpftool 7.5 or
-later. `Makefile` picks the newest installed clang; `make CLANG=...` overrides
-it.
+The build uses the BPF toolchain and the host bpftool of OpenWrt. Gluon
+configures OpenWrt to use the `clang` of the build host, which must be version
+20 or later for ebpf-clat.
