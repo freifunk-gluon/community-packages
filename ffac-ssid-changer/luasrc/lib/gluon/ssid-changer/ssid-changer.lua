@@ -166,6 +166,7 @@ if link_state == 'ONLINE' then
 		log("reverting offline ssid back to default wireless config")
 		wireless.foreach_radio(uci, function(radio)
 			uci:revert('wireless', 'client_' .. radio['.name'], 'ssid')
+			uci:revert('wireless', 'owe_' .. radio['.name'], 'ssid')
 			uci:revert('wireless', 'owe_' .. radio['.name'], 'disabled')
 		end)
 		os.execute('wifi reconf')
@@ -198,7 +199,15 @@ elseif link_state == 'OFFLINE' then
 
 			local owe_ssid = uci:get('wireless', 'owe_' .. radio_name, 'ssid')
 			if owe_ssid then
-				uci:set('wireless', 'owe_' .. radio_name, 'disabled', 1)
+				if uci:get('wireless', 'owe_' .. radio_name, 'owe_transition_ifname') then
+					-- OWE transition mode requires both BSSIDs to stay up:
+					-- the open client BSS advertises the OWE BSSID in its
+					-- transition element. Mirror the offline SSID instead
+					-- of disabling the interface.
+					uci:set('wireless', 'owe_' .. radio_name, 'ssid', offline_ssid)
+				else
+					uci:set('wireless', 'owe_' .. radio_name, 'disabled', 1)
+				end
 			end
 		end)
 		-- save does not commit

@@ -19,4 +19,4 @@ end
 obsolete({'ssid_changer', 'first'},
 	'The Offline-SSID is now set after switch_timeframe / 2 offline minutes.')
 obsolete({'ssid_changer', 'prefix_owe'},
-	'OWE client networks are disabled while the node is offline.')
+	'While the node is offline, standalone OWE networks are disabled and OWE transition networks use the Offline-SSID.')
