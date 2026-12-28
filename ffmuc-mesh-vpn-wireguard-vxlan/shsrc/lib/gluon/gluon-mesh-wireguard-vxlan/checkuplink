@@ -94,9 +94,42 @@ select_wan_family() {
 	WAN_FAMILY=6
 }
 
+is_ipv4() {
+	printf '%s\n' "$1" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+}
+
+is_ipv6() {
+	case "$1" in
+	*:*)
+		printf '%s\n' "$1" | grep -qE '^[0-9a-fA-F:.]+(%[0-9a-zA-Z._-]+)?$'
+		;;
+	*)
+		return 1
+		;;
+	esac
+}
+
 resolve_host() {
 	local host_to_resolve="$1"
 	local family="$2"
+	local all_ips
+
+	if is_ipv4 "$host_to_resolve"; then
+		if [ "$family" -eq 4 ]; then
+			echo "$host_to_resolve"
+			return 0
+		fi
+		return 6
+	fi
+
+	if is_ipv6 "$host_to_resolve"; then
+		if [ "$family" -eq 6 ]; then
+			echo "$host_to_resolve"
+			return 0
+		fi
+		logger -p err -t checkuplink "Unable to get any IPv4 from $host_to_resolve."
+		return 7
+	fi
 
 	# older versions of nslookup use "Address 1:" with increasing numbers, newer just use "Address:"
 	if ! all_ips="$(gluon-wan-dns nslookup "$host_to_resolve" | grep '^Address \?[0-9]*:\? ' | sed 's/^Address \?[0-9]*:\? //')"; then
@@ -114,7 +147,6 @@ resolve_host() {
 		# - IPs containing a zone identifier ("%"), like fe80::abcd%enp5s0
 		# As all incoming IPs are already valid IPs, we just grep for all not-IPv4s
 		if ! ipv6s="$(echo "${all_ips}" | grep -vE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b')"; then
-			logger -p err -t checkuplink "Unable to get any IPv6 from $host_to_resolve (${all_ips})."
 			return 6
 		fi
 		echo "$ipv6s"
@@ -135,13 +167,21 @@ force_wan_connection() {
 
 ntp_sync() {
 	local family="$1"
-	local ntp_server ntp_ips ntp_args=""
+	local ntp_server ntp_ips ntp_args="" ret last_ret=1
 
 	for ntp_server in $NTP_SERVERS; do
-		# set -e is not effective within conditions, so exit with the error code of resolve_host explicitly
-		ntp_ips="$(resolve_host "$ntp_server" "$family")" || exit
-		ntp_args="$(for ip in $ntp_ips; do echo -n "-p $ip "; done)${ntp_args}"
+		ret=0
+		ntp_ips="$(resolve_host "$ntp_server" "$family")" || ret=$?
+		if [ "$ret" -eq 0 ]; then
+			ntp_args="$(for ip in $ntp_ips; do echo -n "-p $ip "; done)${ntp_args}"
+		else
+			last_ret="$ret"
+		fi
 	done
+
+	if [ -z "$ntp_args" ]; then
+		return "$last_ret"
+	fi
 
 	# shellcheck disable=SC2086 # otherwise ntpd cries
 	force_wan_connection /usr/sbin/ntpd -n -N -S /usr/sbin/ntpd-hotplug ${ntp_args} -q
@@ -219,13 +259,21 @@ get_wgkex_data() {
 }
 
 set_peer_endpoint() {
-	PEER_ADDRESS="$(resolve_host "$PEER_HOST" "$WAN_FAMILY" | head -n 1)" || return # use the first resolved address of the peer
+	local ret=0
+	PEER_ADDRESS="$(resolve_host "$PEER_HOST" "$WAN_FAMILY" | head -n 1)" || ret=$?
+	if [ "$ret" -eq 6 ] && [ "$WAN_FAMILY" -eq 6 ]; then
+		logger -p info -t checkuplink "No IPv6 address for $PEER_HOST, using IPv4"
+		WAN_FAMILY=4
+		PEER_ADDRESS="$(resolve_host "$PEER_HOST" 4 | head -n 1)" || return
+	elif [ "$ret" -ne 0 ]; then
+		return "$ret"
+	fi
 	PEER_ENDPOINT="$(combine_ip_port "$PEER_ADDRESS" "$PEER_PORT")"
 }
 
 retry_peer_over_ipv4() {
 	# Only retry if there was no handshake at all, otherwise IPv6 works and IPv4 won't help
-	if [ "$WAN_FAMILY" -eq 4 ] || [ "$(wg show "$MESH_VPN_IFACE" latest-handshakes | awk '{print $2}')" != "0" ]; then
+	if [ "$WAN_FAMILY" -eq 4 ] || is_ipv6 "$PEER_HOST" || [ "$(wg show "$MESH_VPN_IFACE" latest-handshakes | awk '{print $2}')" != "0" ]; then
 		return 1
 	fi
 
@@ -322,9 +370,18 @@ logger -t checkuplink "Reconnecting ..."
 NTP_SERVERS=$(uci get system.ntp.server)
 
 # ipv6_broken() sets WAN_FAMILY to 4, so the next block retries NTP over IPv4
-if [ "$WAN_FAMILY" -eq 6 ] && ! ntp_sync 6
-then
-	ipv6_broken "Unable to establish NTP connection to ${NTP_SERVERS} over IPv6"
+if [ "$WAN_FAMILY" -eq 6 ]; then
+	ret=0
+	ntp_sync 6 || ret=$?
+	if [ "$ret" -eq 6 ]; then
+		logger -p info -t checkuplink "No IPv6 address for NTP servers (${NTP_SERVERS}), using IPv4 for NTP"
+		if ! ntp_sync 4; then
+			logger -p err -t checkuplink "Unable to establish NTP connection to ${NTP_SERVERS}... exiting."
+			exit 3
+		fi
+	elif [ "$ret" -ne 0 ]; then
+		ipv6_broken "Unable to establish NTP connection to ${NTP_SERVERS} over IPv6"
+	fi
 fi
 
 if [ "$WAN_FAMILY" -eq 4 ] && ! ntp_sync 4
