@@ -286,10 +286,17 @@ use_api_v2() {
 }
 
 is_connected() {
-	if wget "http://[$(wg  | grep fe80 | awk '{split($3,A,"/")};{print A[1]}')%$MESH_VPN_IFACE]/"  --timeout=5 -O/dev/null -q
+	local peer_ll gwmac
+
+	peer_ll="$(wg show "$MESH_VPN_IFACE" allowed-ips 2>/dev/null | awk '{for(i=2;i<=NF;i++) if($i~/^fe80:/){split($i,A,"/");print A[1];exit}}')" || return 1
+	if [ -z "$peer_ll" ]; then
+		return 1 # false
+	fi
+
+	if wget "http://[${peer_ll}%${MESH_VPN_IFACE}]/" --timeout=10 -O/dev/null -q
 	then
-		GWMAC=$(batctl gwl | awk '/[*]/{print $2}')
-		if batctl ping -c 5 "$GWMAC" > /dev/null 2>&1
+		gwmac="$(batctl gwl 2>/dev/null | awk '/[*]/{print $2;exit}')" || return 1
+		if [ -n "$gwmac" ] && batctl ping -c 5 -t 5 "$gwmac" > /dev/null 2>&1
 		then
 			return 0 # true
 		fi
@@ -307,6 +314,8 @@ then
 fi
 
 MESH_VPN_IFACE=$(get_site_string mesh_vpn.wireguard.iface)
+FAIL_COUNT_FILE="/tmp/checkuplink.fail"
+MAX_FAILED_CHECKS=2
 
 # Runs before the connectivity check to log a broken IPv6 uplink on every run
 select_wan_family
@@ -314,7 +323,30 @@ select_wan_family
 # Check connectivity to supernode
 if is_connected; then
 	# We have a connection, we are done
+	rm -f "$FAIL_COUNT_FILE"
 	exit 0
+fi
+
+# Tolerate a transient check failure on an already established tunnel
+if ip link show dev "$MESH_VPN_IFACE" >/dev/null 2>&1 && ip link show dev mesh-vpn >/dev/null 2>&1; then
+	fail_count=0
+	read_err=0
+	{ read -r fail_count < "$FAIL_COUNT_FILE"; } 2>/dev/null || read_err=$?
+	if [ "$read_err" -ne 0 ]; then
+		fail_count=0
+	fi
+	case "$fail_count" in
+	''|*[!0-9]*)
+		fail_count=0
+		;;
+	esac
+	fail_count=$((fail_count + 1))
+	if [ "$fail_count" -lt "$MAX_FAILED_CHECKS" ]; then
+		echo "$fail_count" >| "$FAIL_COUNT_FILE"
+		logger -p warn -t checkuplink "Connectivity check failed (${fail_count}/${MAX_FAILED_CHECKS}), keeping current connection"
+		exit 0
+	fi
+	echo "$MAX_FAILED_CHECKS" >| "$FAIL_COUNT_FILE"
 fi
 
 logger -t checkuplink "Reconnecting ..."
@@ -406,10 +438,12 @@ batctl hardif mesh-vpn throughput_override 1000mbit;
 
 # Check again if connected
 if ! is_connected && ! retry_peer_over_ipv4; then
+	echo "$MAX_FAILED_CHECKS" >| "$FAIL_COUNT_FILE"
 	logger -p err -t checkuplink "Failed to connect to $PEER_HOST($PEER_ENDPOINT) - Please check your router firewall settings... exiting."
 	exit 4
 fi
 
+rm -f "$FAIL_COUNT_FILE"
 logger -p info -t checkuplink "Successfully connected to $PEER_HOST($PEER_ENDPOINT)"
 
 # Repeat the warning after the success message, so that the broken IPv6 uplink is not overlooked
