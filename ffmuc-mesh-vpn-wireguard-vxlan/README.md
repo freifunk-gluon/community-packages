@@ -20,10 +20,11 @@ This script prefers to establish connections over IPv6 and falls back to IPv4 if
 
 - there is no IPv6 default route,
 - the interface of the IPv6 default route has no global IPv6 address (e.g. the upstream router sends RAs without a prefix),
+- the gateway has no IPv6 address (IPv4-only DNS record or IPv4 literal),
 - NTP over IPv6 fails, or
 - there is no WireGuard handshake with the gateway over IPv6.
 
-Except for a missing IPv6 default route, each of these cases is logged as a warning.
+Except for a missing IPv6 default route or a gateway without an IPv6 address, each of these cases is logged as a warning.
 
 ### Configuration
 
