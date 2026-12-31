@@ -25,6 +25,8 @@ This script prefers to establish connections over IPv6 and falls back to IPv4 if
 
 Except for a missing IPv6 default route, each of these cases is logged as a warning.
 
+The node itself uses only `ntp_servers`. It ignores NTP servers that it gets via DHCP, because a wrong clock breaks the WireGuard handshakes.
+
 ### Configuration
 
 You should use something like the following in the site.conf:

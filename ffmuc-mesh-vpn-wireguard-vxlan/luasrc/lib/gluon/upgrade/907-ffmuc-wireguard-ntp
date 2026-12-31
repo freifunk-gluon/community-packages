@@ -1,0 +1,11 @@
+#!/usr/bin/lua
+
+-- sysntpd also uses NTP servers from DHCP, by default of every interface.
+-- The clock decides about WireGuard handshakes: use only ntp_servers.
+
+local uci = require('simple-uci').cursor()
+
+if uci:get('system', 'ntp') then
+	uci:set('system', 'ntp', 'use_dhcp', false)
+	uci:save('system')
+end
